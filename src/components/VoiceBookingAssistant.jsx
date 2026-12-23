@@ -18,6 +18,33 @@ export default function VoiceBookingAssistant({
   const [transcript, setTranscript] = useState('');
   const [feedback, setFeedback] = useState('');
   const recognitionRef = useRef(null);
+  const matchTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen && matchTimerRef.current) {
+      clearTimeout(matchTimerRef.current);
+      matchTimerRef.current = null;
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (matchTimerRef.current) {
+        clearTimeout(matchTimerRef.current);
+        matchTimerRef.current = null;
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+      }
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {}
+      }
+    };
+  }, []);
 
   // Sync active voice language with parent lang if changed
   useEffect(() => {
@@ -218,7 +245,11 @@ export default function VoiceBookingAssistant({
     setFeedback(confirmationVoice);
     speakResponse(confirmationVoice, currentLng);
 
-    setTimeout(() => {
+    if (matchTimerRef.current) {
+      clearTimeout(matchTimerRef.current);
+    }
+    matchTimerRef.current = setTimeout(() => {
+      matchTimerRef.current = null;
       onVoiceMatch(matchedDocId, matchedSlot);
       onClose();
     }, 1300);

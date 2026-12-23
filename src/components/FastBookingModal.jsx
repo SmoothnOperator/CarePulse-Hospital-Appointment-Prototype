@@ -18,52 +18,51 @@ export default function FastBookingModal({ doctor, slot, onClose, onBookingSucce
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!patientName.trim() || !patientPhone.trim()) return;
+    const trimmedName = patientName.trim();
+    const trimmedPhone = patientPhone.trim();
+
+    if (!trimmedName) {
+      setError('Please enter the patient full name.');
+      return;
+    }
+
+    if (!/^\d{10}$/.test(trimmedPhone)) {
+      setError('Please enter a valid 10-digit mobile number (digits only, e.g. 9876543210).');
+      return;
+    }
 
     setIsSubmitting(true);
     setError(null);
 
     try {
-      // Attempt backend API call
       const res = await fetch('/api/book', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           doctorId: doctor.id,
           slotTime: slot.time,
-          patientName: patientName.trim(),
-          patientPhone: patientPhone.trim(),
+          patientName: trimmedName,
+          patientPhone: trimmedPhone,
           age: patientAge,
           reason: symptomReason
         })
       });
 
-      if (res.ok) {
-        const json = await res.json();
-        onBookingSuccess(json.data);
-      } else {
-        throw new Error('Server returned error response');
+      const json = await res.json().catch(() => null);
+
+      if (!res.ok) {
+        setError(json?.error || `Booking failed with status ${res.status}. Please try again.`);
+        return;
       }
-    } catch {
-      // Resilient fallback: generate token locally
-      const char = ['A', 'B', 'C', 'D'][Math.floor(Math.random() * 4)];
-      const num = Math.floor(Math.random() * 25) + 1;
-      const tokenNumber = `OPD-${char}${num < 10 ? '0' + num : num}`;
 
-      const fallbackConfirmation = {
-        tokenNumber,
-        patientName: patientName.trim(),
-        patientPhone: patientPhone.trim(),
-        doctorName: doctor.name,
-        specialty: doctor.specialty,
-        cabin: doctor.cabin,
-        cabinNum: doctor.cabinNum,
-        slotTime: slot.time,
-        bookingDate: new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-        simulatedSms: `CarePulse Alert: Confirmed appt for ${patientName} with ${doctor.name} today at ${slot.time} (${doctor.cabin}). Token: ${tokenNumber}. Live indoor navigation: carepulse.in/nav/${doctor.cabinNum}`
-      };
+      if (!json?.success || !json?.data) {
+        setError('Unexpected response from booking server. Please try again.');
+        return;
+      }
 
-      onBookingSuccess(fallbackConfirmation);
+      onBookingSuccess(json.data);
+    } catch (err) {
+      setError(err?.message ? `Network error: ${err.message}` : 'Unable to reach booking server. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -91,9 +90,26 @@ export default function FastBookingModal({ doctor, slot, onClose, onBookingSucce
           </div>
         </div>
 
-        {error && <div className="form-error-banner">{error}</div>}
+        {error && (
+          <div
+            className="form-error-banner"
+            role="alert"
+            style={{
+              backgroundColor: '#fef2f2',
+              border: '1px solid #fecaca',
+              color: '#b91c1c',
+              padding: '10px 14px',
+              borderRadius: '8px',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              marginBottom: '12px'
+            }}
+          >
+            {error}
+          </div>
+        )}
 
-        <form className="fast-booking-form" onSubmit={handleSubmit}>
+        <form className="fast-booking-form" onSubmit={handleSubmit} noValidate>
           <div className="form-group">
             <label htmlFor="modalPatientName">
               {t.patientName || 'Patient Full Name'} <span className="required">*</span>
@@ -117,7 +133,9 @@ export default function FastBookingModal({ doctor, slot, onClose, onBookingSucce
               <input
                 id="modalPatientPhone"
                 type="tel"
-                placeholder="e.g. 98765 43210"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="e.g. 9876543210"
                 value={patientPhone}
                 onChange={(e) => setPatientPhone(e.target.value)}
                 required

@@ -7,6 +7,7 @@ import FastBookingModal from './components/FastBookingModal.jsx';
 import DesignThinkingCanvasModal from './components/DesignThinkingCanvasModal.jsx';
 import EmergencySosModal from './components/EmergencySosModal.jsx';
 import VoiceBookingAssistant from './components/VoiceBookingAssistant.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { translations } from './utils/translations.js';
 
 // Fallback doctors in case server is not running
@@ -195,6 +196,27 @@ export default function App() {
   };
 
   const handleBookingSuccess = (confirmationData) => {
+    if (confirmationData?.doctorId && confirmationData?.slotTime) {
+      setDoctors(prev =>
+        prev.map(doc =>
+          doc.id === confirmationData.doctorId
+            ? {
+                ...doc,
+                slots: doc.slots.map(s =>
+                  s.time === confirmationData.slotTime
+                    ? { ...s, status: 'booked', label: 'Booked' }
+                    : s
+                )
+              }
+            : doc
+        )
+      );
+      setSelectedSlots(prev => {
+        const next = { ...prev };
+        delete next[confirmationData.doctorId];
+        return next;
+      });
+    }
     setBookingTarget(null);
     setBookingConfirmation(confirmationData);
   };
@@ -296,7 +318,9 @@ export default function App() {
       {showAnnotations && (
         <section className="dt-uncertainty-3d-wrapper" id="uncertaintyBanner">
           <div className="container">
-            <ThreeUncertaintyCube telemetry={telemetry} />
+            <ErrorBoundary label="Uncertainty Cube" fallbackTitle="3D Matrix Unavailable">
+              <ThreeUncertaintyCube telemetry={telemetry} />
+            </ErrorBoundary>
           </div>
         </section>
       )}
@@ -349,10 +373,12 @@ export default function App() {
 
           {/* 3D WebGL Canvas Scene */}
           {show3DHero && (
-            <ThreeHeroScene
-              selectedSpecialty={selectedSpecialty}
-              onSelectSpecialty={(dept) => setSelectedSpecialty(dept)}
-            />
+            <ErrorBoundary label="3D Campus Hero" fallbackTitle="3D Campus View Unavailable">
+              <ThreeHeroScene
+                selectedSpecialty={selectedSpecialty}
+                onSelectSpecialty={(dept) => setSelectedSpecialty(dept)}
+              />
+            </ErrorBoundary>
           )}
 
           {/* USER INTERACTION POINT A: QUICK SEARCH & VOICE ASSISTANT */}
@@ -440,7 +466,38 @@ export default function App() {
         </div>
 
         <div className="doctors-grid">
-          {filteredDoctors.map((doc) => {
+          {filteredDoctors.length === 0 ? (
+            <div
+              className="doctors-empty-state"
+              role="status"
+              style={{
+                gridColumn: '1 / -1',
+                textAlign: 'center',
+                padding: '48px 24px',
+                backgroundColor: '#ffffff',
+                border: '1px dashed #cbd5e1',
+                borderRadius: '16px',
+                color: '#334155'
+              }}
+            >
+              <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '8px', color: '#0f172a' }}>
+                No matching doctors or specialists found
+              </h3>
+              <p style={{ fontSize: '0.92rem', color: '#64748b', marginBottom: '16px' }}>
+                Try clearing your search query or switching back to all specialties.
+              </p>
+              <button
+                type="button"
+                className="btn-primary-action"
+                onClick={() => {
+                  setSelectedSpecialty('all');
+                  setSearchQuery('');
+                }}
+              >
+                Reset Filters
+              </button>
+            </div>
+          ) : filteredDoctors.map((doc) => {
             const isPrimaryTarget = doc.id === 'doc-1';
             const selectedSlot = selectedSlots[doc.id];
 
@@ -482,7 +539,9 @@ export default function App() {
                 >
                   {/* 3D WebGL Holographic Reticle for Core Function */}
                   {isPrimaryTarget && showAnnotations && (
-                    <ThreeCoreFunctionHolo isActive={showAnnotations} />
+                    <ErrorBoundary label="Core Function Holo" fallbackTitle="3D Overlay Unavailable">
+                      <ThreeCoreFunctionHolo isActive={showAnnotations} />
+                    </ErrorBoundary>
                   )}
 
                   {/* ANNOTATION BADGE & ARROW */}
@@ -625,7 +684,9 @@ export default function App() {
               </div>
 
               {/* 3D Interactive Holographic Token Card */}
-              <ThreeTokenCard confirmation={bookingConfirmation} />
+              <ErrorBoundary label="3D Token Card" fallbackTitle="Token Display Unavailable">
+                <ThreeTokenCard confirmation={bookingConfirmation} />
+              </ErrorBoundary>
 
               {/* Simulated SMS Alert */}
               <div className="token-sms-preview">

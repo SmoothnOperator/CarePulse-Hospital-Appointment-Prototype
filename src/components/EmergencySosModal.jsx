@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import ThreeAmbulanceTracker from './ThreeAmbulanceTracker.jsx';
+import ErrorBoundary from './ErrorBoundary.jsx';
 
 /**
  * EmergencySosModal
@@ -13,7 +14,40 @@ export default function EmergencySosModal({ isOpen, onClose, lang = 'en', t }) {
   const [isDispatched, setIsDispatched] = useState(true);
   const audioCtxRef = useRef(null);
   const sirenOscRef = useRef(null);
+  const sirenLfoRef = useRef(null);
   const sirenGainRef = useRef(null);
+
+  const stopSirenAudio = useCallback(() => {
+    if (sirenLfoRef.current) {
+      try {
+        sirenLfoRef.current.stop();
+        sirenLfoRef.current.disconnect();
+      } catch {}
+      sirenLfoRef.current = null;
+    }
+    if (sirenOscRef.current) {
+      try {
+        sirenOscRef.current.stop();
+        sirenOscRef.current.disconnect();
+      } catch {}
+      sirenOscRef.current = null;
+    }
+    if (sirenGainRef.current) {
+      try {
+        sirenGainRef.current.disconnect();
+      } catch {}
+      sirenGainRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        if (audioCtxRef.current.state !== 'closed') {
+          audioCtxRef.current.close();
+        }
+      } catch {}
+      audioCtxRef.current = null;
+    }
+    setIsSirenPlaying(false);
+  }, []);
 
   // Live ETA countdown timer
   useEffect(() => {
@@ -27,16 +61,11 @@ export default function EmergencySosModal({ isOpen, onClose, lang = 'en', t }) {
   // Web Audio API Siren Synthesizer
   const toggleSirenAudio = () => {
     if (isSirenPlaying) {
-      if (sirenOscRef.current) {
-        try {
-          sirenOscRef.current.stop();
-          sirenOscRef.current.disconnect();
-        } catch {}
-      }
-      setIsSirenPlaying(false);
+      stopSirenAudio();
     } else {
       try {
         const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
         const ctx = new AudioContext();
         audioCtxRef.current = ctx;
 
@@ -54,7 +83,8 @@ export default function EmergencySosModal({ isOpen, onClose, lang = 'en', t }) {
         const lfoGain = ctx.createGain();
         lfoGain.gain.setValueAtTime(250, now);
 
-        lfo.connect(osc.frequency);
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
         lfo.start();
 
         gain.gain.setValueAtTime(0.08, now); // comfortable volume
@@ -63,25 +93,28 @@ export default function EmergencySosModal({ isOpen, onClose, lang = 'en', t }) {
         osc.start();
 
         sirenOscRef.current = osc;
+        sirenLfoRef.current = lfo;
         sirenGainRef.current = gain;
         setIsSirenPlaying(true);
       } catch (e) {
         console.warn('AudioContext unavailable:', e);
+        stopSirenAudio();
       }
     }
   };
 
-  // Cleanup audio on modal close
+  // Cleanup audio when modal closes or unmounts
+  useEffect(() => {
+    if (!isOpen) {
+      stopSirenAudio();
+    }
+  }, [isOpen, stopSirenAudio]);
+
   useEffect(() => {
     return () => {
-      if (sirenOscRef.current) {
-        try {
-          sirenOscRef.current.stop();
-          sirenOscRef.current.disconnect();
-        } catch {}
-      }
+      stopSirenAudio();
     };
-  }, []);
+  }, [stopSirenAudio]);
 
   if (!isOpen) return null;
 
@@ -111,7 +144,9 @@ export default function EmergencySosModal({ isOpen, onClose, lang = 'en', t }) {
 
         {/* 3D WebGL Ambulance Scene */}
         <div className="emergency-3d-wrapper">
-          <ThreeAmbulanceTracker isDispatched={isDispatched} etaSeconds={etaSeconds} />
+          <ErrorBoundary label="Ambulance 3D Tracker" fallbackTitle="3D Dispatch Map Unavailable">
+            <ThreeAmbulanceTracker isDispatched={isDispatched} etaSeconds={etaSeconds} />
+          </ErrorBoundary>
         </div>
 
         {/* Real-time Dispatch Telemetry Banner */}
