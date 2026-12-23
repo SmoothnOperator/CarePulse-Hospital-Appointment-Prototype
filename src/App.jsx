@@ -421,6 +421,7 @@ export default function App() {
                   className="clear-search-btn"
                   onClick={() => setSearchQuery('')}
                   style={{ display: 'block' }}
+                  aria-label="Clear search"
                 >
                   &times;
                 </button>
@@ -668,6 +669,7 @@ export default function App() {
               type="button"
               className="modal-close-btn"
               onClick={() => setBookingConfirmation(null)}
+              aria-label="Close confirmation dialog"
             >
               &times;
             </button>

@@ -6,38 +6,67 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.disable('x-powered-by');
+function parsePositiveInt(value, fallback) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : fallback;
+}
 
-// Security headers
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  next();
-});
-
-const configuredOrigins = (process.env.CORS_ORIGIN || '')
-  .split(',')
-  .map((o) => o.trim())
-  .filter(Boolean);
-const localOriginRegex = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
-
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin) return callback(null, true);
-    if (localOriginRegex.test(origin) || configuredOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-    return callback(null, false);
+function logJson(level, payload) {
+  const line = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level,
+    ...payload
+  });
+  if (level === 'error') {
+    console.error(line);
+  } else {
+    console.log(line);
   }
-}));
-app.use(express.json({ limit: '16kb' }));
+}
+
+function createRateLimiter({ maxRequests, windowMs }) {
+  const hits = new Map();
+
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 1000) {
+      for (const [key, entry] of hits) {
+        if (now >= entry.resetAt) hits.delete(key);
+      }
+    }
+
+    const clientKey = req.ip || req.socket?.remoteAddress || 'unknown';
+    let entry = hits.get(clientKey);
+    if (!entry || now >= entry.resetAt) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(clientKey, entry);
+    }
+
+    entry.count += 1;
+    const remaining = Math.max(0, maxRequests - entry.count);
+    const resetEpochSeconds = Math.ceil(entry.resetAt / 1000);
+
+    res.setHeader('X-RateLimit-Limit', String(maxRequests));
+    res.setHeader('X-RateLimit-Remaining', String(remaining));
+    res.setHeader('X-RateLimit-Reset', String(resetEpochSeconds));
+
+    if (entry.count > maxRequests) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({
+        success: false,
+        error: 'Too many requests, please try again later.'
+      });
+    }
+
+    return next();
+  };
+}
 
 // Doctor & Slot Database
-const doctors = [
+const initialDoctors = [
   {
     id: 'doc-1',
     name: 'Dr. Ananya Sharma, MD, DM',
@@ -156,7 +185,7 @@ const doctors = [
 ];
 
 // Telemetry & Test Metrics for "Knowing Uncertainty"
-const testTelemetry = {
+const initialTelemetry = {
   totalBookings: 128,
   confidenceTrustRate: '86.4%', // % who trust without calling
   receptionistCallRate: '13.6%', // targeted < 15%
@@ -165,154 +194,271 @@ const testTelemetry = {
   activeTriageSessions: 18
 };
 
-// GET /api/doctors
-app.get('/api/doctors', (req, res) => {
-  res.json({
-    success: true,
-    data: doctors,
-    timestamp: new Date().toISOString()
+export function createApp(options = {}) {
+  const app = express();
+  app.disable('x-powered-by');
+
+  const doctors = initialDoctors.map(d => ({
+    ...d,
+    slots: d.slots.map(s => ({ ...s }))
+  }));
+  const testTelemetry = { ...initialTelemetry };
+
+  const rateLimitMax = parsePositiveInt(
+    options.rateLimitMax ?? process.env.RATE_LIMIT_MAX,
+    60
+  );
+  const rateLimitWindowMs = parsePositiveInt(
+    options.rateLimitWindowMs ?? process.env.RATE_LIMIT_WINDOW_MS,
+    60000
+  );
+  const apiRateLimiter = createRateLimiter({
+    maxRequests: rateLimitMax,
+    windowMs: rateLimitWindowMs
   });
-});
 
-// GET /api/telemetry (Knowing Uncertainty test stats)
-app.get('/api/telemetry', (req, res) => {
-  res.json({
-    success: true,
-    data: testTelemetry
+  // Structured JSON request logger
+  app.use((req, res, next) => {
+    const startNs = process.hrtime.bigint();
+    res.on('finish', () => {
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      const status = res.statusCode;
+      const level = status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info';
+      logJson(level, {
+        method: req.method,
+        path: req.originalUrl || req.path,
+        status,
+        durationMs: Math.round(durationMs * 100) / 100
+      });
+    });
+    next();
   });
-});
 
-// POST /api/book
-app.post('/api/book', (req, res) => {
-  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-    return res.status(400).json({
-      success: false,
-      error: 'Invalid request body. Expected a JSON object.'
-    });
-  }
-
-  const { doctorId, slotTime, patientName, patientPhone } = req.body;
-
-  if (
-    typeof doctorId !== 'string' ||
-    typeof slotTime !== 'string' ||
-    typeof patientName !== 'string' ||
-    typeof patientPhone !== 'string'
-  ) {
-    return res.status(400).json({
-      success: false,
-      error: 'Booking fields (doctorId, slotTime, patientName, patientPhone) must be non-empty strings.'
-    });
-  }
-
-  const trimmedDoctorId = doctorId.trim();
-  const trimmedSlotTime = slotTime.trim();
-  const trimmedName = patientName.trim();
-  const trimmedPhone = patientPhone.trim();
-
-  if (!trimmedDoctorId || !trimmedSlotTime || !trimmedName || !trimmedPhone) {
-    return res.status(400).json({
-      success: false,
-      error: 'Missing required booking fields (doctorId, slotTime, patientName, patientPhone).'
-    });
-  }
-
-  if (!/^\d{10}$/.test(trimmedPhone)) {
-    return res.status(400).json({
-      success: false,
-      error: 'Invalid patientPhone. Must be a 10-digit numeric phone number.'
-    });
-  }
-
-  const doctor = doctors.find(d => d.id === trimmedDoctorId);
-  if (!doctor) {
-    return res.status(404).json({
-      success: false,
-      error: `Doctor not found for doctorId "${trimmedDoctorId}".`
-    });
-  }
-
-  const slot = doctor.slots.find(s => s.time === trimmedSlotTime);
-  if (!slot) {
-    return res.status(404).json({
-      success: false,
-      error: `Slot "${trimmedSlotTime}" not found for ${doctor.name}.`
-    });
-  }
-
-  if (slot.status === 'booked') {
-    return res.status(409).json({
-      success: false,
-      error: `Slot "${trimmedSlotTime}" with ${doctor.name} is already booked.`
-    });
-  }
-
-  const char = ['A', 'B', 'C', 'D'][Math.floor(Math.random() * 4)];
-  const num = Math.floor(Math.random() * 25) + 1;
-  const tokenNumber = `OPD-${char}${num < 10 ? '0' + num : num}`;
-
-  slot.status = 'booked';
-  slot.label = 'Booked';
-
-  const confirmation = {
-    tokenNumber,
-    patientName: trimmedName,
-    patientPhone: trimmedPhone,
-    doctorId: doctor.id,
-    doctorName: doctor.name,
-    specialty: doctor.specialty,
-    cabin: doctor.cabin,
-    cabinNum: doctor.cabinNum,
-    slotTime: trimmedSlotTime,
-    bookingDate: new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-    simulatedSms: `CarePulse Alert: Confirmed appt for ${trimmedName} with ${doctor.name} today at ${trimmedSlotTime} (${doctor.cabin}). Token: ${tokenNumber}. Live indoor navigation: carepulse.in/nav/${doctor.cabinNum}`
-  };
-
-  testTelemetry.totalBookings += 1;
-
-  res.status(201).json({
-    success: true,
-    data: confirmation
+  // Security headers
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
   });
-});
 
-// Serve frontend in production if built
-const distPath = path.join(__dirname, '..', 'dist');
-app.use(express.static(distPath));
+  const configuredOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const localOriginRegex = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
-app.use((req, res, next) => {
-  if (req.method !== 'GET' || req.path.startsWith('/api')) return next();
-  res.sendFile(path.join(distPath, 'index.html'), err => {
-    if (err) res.json({ message: 'CarePulse API running. Start Vite dev server for frontend.' });
-  });
-});
+  app.use(cors({
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      if (localOriginRegex.test(origin) || configuredOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    }
+  }));
+  app.use(express.json({ limit: '16kb' }));
 
-// Global JSON error middleware
-app.use((err, req, res, next) => {
-  if (res.headersSent) return next(err);
-  if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
-    return res.status(400).json({
-      success: false,
-      error: 'Malformed JSON in request body.'
+  function sendHealth(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      status: 'ok',
+      uptimeSeconds: Math.round(process.uptime() * 100) / 100,
+      timestamp: new Date().toISOString()
     });
   }
-  if (err.type === 'entity.too.large') {
-    return res.status(413).json({
-      success: false,
-      error: 'Request payload exceeds 16kb limit.'
+
+  // Root health endpoint (outside /api rate limit for probes)
+  app.get('/health', sendHealth);
+
+  // /api middleware: no-store caching + in-memory rate limiter
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  }, apiRateLimiter);
+
+  // GET /api/health
+  app.get('/api/health', sendHealth);
+
+  // GET /api/doctors
+  app.get('/api/doctors', (req, res) => {
+    res.json({
+      success: true,
+      data: doctors,
+      timestamp: new Date().toISOString()
     });
-  }
-  const status = err.status || err.statusCode || 500;
-  res.status(status).json({
-    success: false,
-    error: status >= 500 ? 'Internal server error.' : (err.message || 'Request failed.')
   });
-});
+
+  // GET /api/telemetry (Knowing Uncertainty test stats)
+  app.get('/api/telemetry', (req, res) => {
+    res.json({
+      success: true,
+      data: testTelemetry
+    });
+  });
+
+  // POST /api/book
+  app.post('/api/book', (req, res) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid request body. Expected a JSON object.'
+      });
+    }
+
+    const { doctorId, slotTime, patientName, patientPhone } = req.body;
+
+    if (
+      typeof doctorId !== 'string' ||
+      typeof slotTime !== 'string' ||
+      typeof patientName !== 'string' ||
+      typeof patientPhone !== 'string'
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'Booking fields (doctorId, slotTime, patientName, patientPhone) must be non-empty strings.'
+      });
+    }
+
+    const trimmedDoctorId = doctorId.trim();
+    const trimmedSlotTime = slotTime.trim();
+    const trimmedName = patientName.trim();
+    const trimmedPhone = patientPhone.trim();
+
+    if (!trimmedDoctorId || !trimmedSlotTime || !trimmedName || !trimmedPhone) {
+      return res.status(400).json({
+        success: false,
+        error: 'Missing required booking fields (doctorId, slotTime, patientName, patientPhone).'
+      });
+    }
+
+    if (!/^\d{10}$/.test(trimmedPhone)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid patientPhone. Must be a 10-digit numeric phone number.'
+      });
+    }
+
+    const doctor = doctors.find(d => d.id === trimmedDoctorId);
+    if (!doctor) {
+      return res.status(404).json({
+        success: false,
+        error: `Doctor not found for doctorId "${trimmedDoctorId}".`
+      });
+    }
+
+    const slot = doctor.slots.find(s => s.time === trimmedSlotTime);
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        error: `Slot "${trimmedSlotTime}" not found for ${doctor.name}.`
+      });
+    }
+
+    if (slot.status === 'booked') {
+      return res.status(409).json({
+        success: false,
+        error: `Slot "${trimmedSlotTime}" with ${doctor.name} is already booked.`
+      });
+    }
+
+    const char = ['A', 'B', 'C', 'D'][Math.floor(Math.random() * 4)];
+    const num = Math.floor(Math.random() * 25) + 1;
+    const tokenNumber = `OPD-${char}${num < 10 ? '0' + num : num}`;
+
+    slot.status = 'booked';
+    slot.label = 'Booked';
+
+    const confirmation = {
+      tokenNumber,
+      patientName: trimmedName,
+      patientPhone: trimmedPhone,
+      doctorId: doctor.id,
+      doctorName: doctor.name,
+      specialty: doctor.specialty,
+      cabin: doctor.cabin,
+      cabinNum: doctor.cabinNum,
+      slotTime: trimmedSlotTime,
+      bookingDate: new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+      simulatedSms: `CarePulse Alert: Confirmed appt for ${trimmedName} with ${doctor.name} today at ${trimmedSlotTime} (${doctor.cabin}). Token: ${tokenNumber}. Live indoor navigation: carepulse.in/nav/${doctor.cabinNum}`
+    };
+
+    testTelemetry.totalBookings += 1;
+
+    res.status(201).json({
+      success: true,
+      data: confirmation
+    });
+  });
+
+  // Explicit 404 JSON handler for unknown /api/* routes
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      success: false,
+      error: `API route not found: ${req.method} ${req.originalUrl}`
+    });
+  });
+
+  // Serve frontend in production if built
+  const distPath = options.distPath || path.join(__dirname, '..', 'dist');
+  app.use(express.static(distPath, {
+    setHeaders(res, filePath) {
+      const normalized = filePath.replace(/\\/g, '/');
+      if (normalized.includes('/assets/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (path.basename(filePath) === 'index.html') {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    }
+  }));
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api')) return next();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(path.join(distPath, 'index.html'), err => {
+      if (err && !res.headersSent) {
+        res.json({ message: 'CarePulse API running. Start Vite dev server for frontend.' });
+      }
+    });
+  });
+
+  // Global JSON error middleware
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Malformed JSON in request body.'
+      });
+    }
+    if (err.type === 'entity.too.large') {
+      return res.status(413).json({
+        success: false,
+        error: 'Request payload exceeds 16kb limit.'
+      });
+    }
+    const status = err.status || err.statusCode || 500;
+    logJson('error', {
+      method: req.method,
+      path: req.originalUrl || req.path,
+      status,
+      error: err.message || 'Unhandled server error'
+    });
+    res.status(status).json({
+      success: false,
+      error: status >= 500 ? 'Internal server error.' : (err.message || 'Request failed.')
+    });
+  });
+
+  return app;
+}
+
+const app = createApp();
 
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMainModule) {
   app.listen(PORT, () => {
-    console.log(`[CarePulse Node.js Server] listening on port ${PORT}`);
+    logJson('info', { event: 'server_started', port: PORT });
   });
 }
 
