@@ -13,6 +13,39 @@ function parsePositiveInt(value, fallback) {
   return Number.isInteger(num) && num > 0 ? num : fallback;
 }
 
+function parseTrustProxy(val) {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val >= 0 ? val : false;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim().toLowerCase();
+    if (!trimmed || trimmed === 'false') return false;
+    if (trimmed === 'true') return true;
+    if (trimmed === 'loopback') return 'loopback';
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      return Number.isSafeInteger(num) && num >= 0 ? num : false;
+    }
+  }
+  return false;
+}
+
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "connect-src 'self' http://localhost:* http://127.0.0.1:*",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+  "form-action 'self'"
+].join('; ');
+
+const PERMISSIONS_POLICY = 'camera=(), microphone=(self), geolocation=(self), payment=()';
+
 function logJson(level, payload) {
   const line = JSON.stringify({
     timestamp: new Date().toISOString(),
@@ -197,6 +230,7 @@ const initialTelemetry = {
 export function createApp(options = {}) {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', parseTrustProxy(options.trustProxy ?? process.env.TRUST_PROXY));
 
   const doctors = initialDoctors.map(d => ({
     ...d,
@@ -239,6 +273,8 @@ export function createApp(options = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    res.setHeader('Permissions-Policy', PERMISSIONS_POLICY);
     next();
   });
 
@@ -306,7 +342,7 @@ export function createApp(options = {}) {
       });
     }
 
-    const { doctorId, slotTime, patientName, patientPhone } = req.body;
+    const { doctorId, slotTime, patientName, patientPhone, reason } = req.body;
 
     if (
       typeof doctorId !== 'string' ||
@@ -330,6 +366,36 @@ export function createApp(options = {}) {
         success: false,
         error: 'Missing required booking fields (doctorId, slotTime, patientName, patientPhone).'
       });
+    }
+
+    if (trimmedDoctorId.length > 64) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid doctorId. Must be 64 characters or fewer.'
+      });
+    }
+
+    if (trimmedSlotTime.length > 32) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid slotTime. Must be 32 characters or fewer.'
+      });
+    }
+
+    if (trimmedName.length > 100) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid patientName. Must be 100 characters or fewer.'
+      });
+    }
+
+    if (reason !== undefined && reason !== null && reason !== '') {
+      if (typeof reason !== 'string' || reason.trim().length > 500) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid reason. Must be a string of 500 characters or fewer.'
+        });
+      }
     }
 
     if (!/^\d{10}$/.test(trimmedPhone)) {

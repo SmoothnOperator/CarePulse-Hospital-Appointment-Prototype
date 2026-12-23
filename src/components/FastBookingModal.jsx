@@ -117,6 +117,7 @@ export default function FastBookingModal({ doctor, slot, onClose, onBookingSucce
             <input
               id="modalPatientName"
               type="text"
+              maxLength={100}
               placeholder="e.g. Rahul Verma"
               value={patientName}
               onChange={(e) => setPatientName(e.target.value)}
@@ -160,6 +161,7 @@ export default function FastBookingModal({ doctor, slot, onClose, onBookingSucce
             <input
               id="modalReason"
               type="text"
+              maxLength={500}
               placeholder="e.g. Chest tightness or pain on exertion"
               value={symptomReason}
               onChange={(e) => setSymptomReason(e.target.value)}
