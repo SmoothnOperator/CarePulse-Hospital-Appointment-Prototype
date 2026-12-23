@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "server": "node server/index.js",
-    "test": "node verify.js"
+    "test": "node verify.js && node --test tests/server.test.mjs"
   },
   "keywords": [
     "design-thinking",
